@@ -105,6 +105,29 @@ def forma_de(zona):
     return "redonda" if 4 * np.pi * area / per ** 2 > 0.82 else "irregular"
 
 
+# ---------- DISTANCIA CON LA CÁMARA ----------
+FOCAL = 550  # calibrar: a 100 cm de verdad, ajusta hasta que marque 100
+ALTOS_CM = {"botella": 25, "taza": 10, "reloj": 20, "silla": 85, "gato": 30, "perro": 50,
+            "mochila": 40, "planta": 40, "jarrón": 25, "portátil": 23, "libro": 22}
+DISTANCIA_MINIMA = 40  # cm
+
+
+def distancia_cm(nombre, alto_px):
+    return round(FOCAL * ALTOS_CM[nombre] / alto_px) if nombre in ALTOS_CM else None
+
+
+def hay_obstaculo():
+    if ultimo is None:  # sin imagen no se avanza
+        return True
+    for o in objetos:
+        x1, y1, x2, y2 = o["caja"]
+        grande = y2 - y1 > 280 or (x2 - x1) * (y2 - y1) > 0.3 * 640 * 480
+        d = o.get("distancia_cm")
+        if grande or (d is not None and d < DISTANCIA_MINIMA):
+            return True
+    return False
+
+
 def analizar(img):
     r = yolo(img, imgsz=416, conf=0.55, verbose=False)[0]
     salida = []
@@ -119,7 +142,7 @@ def analizar(img):
         dentro = zona[zona.shape[0] // 4: 3 * zona.shape[0] // 4,
                       zona.shape[1] // 4: 3 * zona.shape[1] // 4]
         h.append((forma_de(zona), color_de(dentro)))
-        salida.append({"nombre": nombre, "seguridad": f"{float(p):.0%}",
+        salida.append({"distancia_cm": distancia_cm(nombre, y2 - y1), "nombre": nombre, "seguridad": f"{float(p):.0%}",
                        "forma": Counter(f for f, _ in h).most_common(1)[0][0],
                        "color": Counter(k for _, k in h).most_common(1)[0][0],
                        "caja": (x1, y1, x2, y2), "lecturas": len(h)})
@@ -281,7 +304,19 @@ arduino = None
 cerrojo_pico = threading.Lock()
 
 
+paradas = 0
+
+
 def enviar(letra):
+    global paradas
+    if letra == "S":
+        paradas += 1
+    if letra == "F":
+        marca, fin = paradas, time.time() + 10
+        while hay_obstaculo():  # espera a que se despeje
+            if paradas != marca or time.time() > fin:
+                return True
+            time.sleep(0.2)
     with cerrojo_pico:
         return _enviar(letra)
 
@@ -483,7 +518,7 @@ def hacer(accion, valor, cancel):
                 decir(f"He perdido de vista {valor}.")
                 return False
             x1, y1, x2, y2 = o["caja"]
-            if y2 - y1 > 300:
+            if y2 - y1 > 270:
                 return True
             centro = (x1 + x2) / 2
             enviar("L" if centro < 220 else "R" if centro > 420 else "F")
@@ -744,7 +779,7 @@ setInterval(async () => {
       stat('Arduino', d.arduino ? 'Conectado' : 'No') + stat('Memoria', d.guardados + ' objetos');
     $('objs').replaceChildren(...d.objetos.map(o => {
       const e = document.createElement('div'); e.className = 'obj';
-      e.textContent = `${o.nombre} (${o.seguridad}): ${o.color}, ${o.forma}`; return e; }));
+      e.textContent = `${o.nombre} (${o.seguridad}): ${o.color}, ${o.forma}${o.distancia_cm ? ', a unos ' + o.distancia_cm + ' cm' : ''}`; return e; }));
     if (!d.objetos.length) $('objs').textContent = 'Nada por ahora';
     if (d.plan && d.plan !== planPrevio) { planPrevio = d.plan; escribir(d.plan); }
   } catch (e) { $('estado').textContent = 'Sin conexión'; $('estado').className = 'pill off'; $('v').removeAttribute('src'); }
