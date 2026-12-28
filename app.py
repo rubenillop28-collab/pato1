@@ -1,7 +1,7 @@
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from flask import Flask, Response, jsonify, request
-import glob, json, os, random, re, shutil, subprocess, sys, threading, time, wave
+import base64, glob, json, os, random, re, shutil, subprocess, sys, threading, time, wave
 import cv2
 import numpy as np
 import psutil
@@ -126,7 +126,45 @@ def analizar(img):
     return salida
 
 
+explorando = False
+relaciones, ultima_escena = {}, set()
+if os.path.exists("relaciones.json"):
+    with open("relaciones.json", encoding="utf-8") as f:
+        relaciones = json.load(f)
+
+
+def relacionar(lista):
+    # Apunta qué objetos aparecen juntos, una vez cada vez que cambia la escena
+    global ultima_escena
+    escena = {o["nombre"] for o in lista if o["nombre"] != "persona"}
+    if not escena or escena == ultima_escena:
+        return
+    ultima_escena = escena
+    for a in escena:
+        for b in escena - {a}:
+            relaciones.setdefault(a, {})
+            relaciones[a][b] = relaciones[a].get(b, 0) + 1
+    with open("relaciones.json", "w", encoding="utf-8") as f:
+        json.dump(relaciones, f, ensure_ascii=False)
+
+
+def explorar():
+    while True:
+        time.sleep(3)
+        if not (explorando and activo):
+            continue
+        # Se queda mirando si hay alguien o algo que aún no conoce
+        if any(o["nombre"] == "persona" or o.get("memoria") in ("observando", "nuevo, guardado")
+               for o in objetos):
+            enviar("S")
+        else:
+            enviar(random.choices("FLR", weights=(6, 2, 2))[0])
+
+
 def recordar(img, o):
+    # Si ya tiene bastante historial de este tipo, no lo vuelve a analizar
+    if sum(m["nombre"] == o["nombre"] for m in memoria) >= 3:
+        return "conocido"
     x1, y1, x2, y2 = o["caja"]
     zona = img[y1:y2, x1:x2]
     hist = cv2.calcHist([cv2.cvtColor(zona, cv2.COLOR_BGR2HSV)], [0, 1], None,
@@ -164,6 +202,7 @@ def ciclo():
             for o in lista:
                 o["memoria"] = recordar(img, o)
             objetos, aviso = lista, "a tiempo"
+            relacionar(lista)
         except TimeoutError:
             objetos, aviso = [], "descartado (más de 3 s)"
             tarea.exception()
@@ -207,18 +246,26 @@ def pitidos(texto, ruta="voz.wav"):
 
 
 def decir(texto):
-    if modo_voz == "robot":
-        pitidos(texto)
-    else:
-        subprocess.run([sys.executable, "-m", "piper", "-m", "es_ES-davefx-medium.onnx",
-                        "-f", "voz.wav"], input=texto, text=True, check=True)
-    subprocess.run(["aplay", "-q", "voz.wav"], check=True)
+    global sonando, descartar
+    sonando = True
+    try:
+        if modo_voz == "robot":
+            pitidos(texto)
+        else:
+            subprocess.run([sys.executable, "-m", "piper", "-m", "es_ES-davefx-medium.onnx",
+                            "-f", "voz.wav"], input=texto, text=True, check=True)
+        subprocess.run(["aplay", "-q", "voz.wav"], check=True)
+    except (subprocess.SubprocessError, OSError) as e:
+        print("Sonido:", e)
+    finally:
+        time.sleep(0.3)
+        sonando, descartar = False, True
 
 
 IDENTIDAD = (
     "Eres BB-8, un robot pequeño y real construido en casa. Tu cerebro es un mini PC Beelink "
     "y funcionas en local, sin internet ni nube. Tienes una cámara, un altavoz y un Arduino "
-    "para moverte. No eres un asistente: no ofrezcas ayuda ni preguntes en qué puedes ayudar. "
+    "para moverte: SÍ puedes avanzar, retroceder y girar cuando te lo piden. Tienes muchas ganas de ver mundo y te entusiasma lo nuevo. No eres un asistente: no ofrezcas ayuda ni preguntes en qué puedes ayudar. "
     "Habla como un compañero simpático, en español, con una sola frase corta. "
     "Si no sabes algo, dilo."
 )
@@ -231,7 +278,15 @@ conversacion = []
 arduino = None
 
 
+cerrojo_pico = threading.Lock()
+
+
 def enviar(letra):
+    with cerrojo_pico:
+        return _enviar(letra)
+
+
+def _enviar(letra):
     global arduino
     try:
         if arduino is None:
@@ -255,24 +310,87 @@ def orden_de_movimiento(frase):
     t = re.sub(r"^(oye )?(bebe ocho|bb ocho|bb) ", "", t)
     if re.match(r"(para|parate|quieto|stop|alto|detente)( ya| ahora| bb)?$", t):
         return "S", "Me quedo quieto."
-    if not re.search(r"\b(muevete|mueve|muevas|avanza|avances|retrocede|gira|gires|camina|anda|ve|ven)\b", t):
+    if re.search(r"\b(puedes|sabes) (moverte|mover|andar|caminar|rodar|avanzar|girar)$", t):
+        return "", "Sí, puedo avanzar, retroceder y girar. Dime hacia dónde."
+    if re.match(r"(muevete|muevete ya|camina|anda)$", t):
+        return "", "¿Hacia dónde? Adelante, atrás, izquierda o derecha."
+    if not re.search(r"\b(puedes moverte|puedes ir|puedes avanzar|puedes girar|muevete|mueve|muevas|avanza|avanzar|avances|girar|retroceder|retrocede|gira|gires|camina|anda|ve|ven)\b", t):
         return None
     if t.startswith("no "):
         return "S", "Vale, no me muevo."
     for patron, letra, texto in (
             (r"izquierda", "L", "Giro a la izquierda."),
             (r"derecha", "R", "Giro a la derecha."),
-            (r"atras|retrocede", "B", "Voy hacia atrás."),
-            (r"delante|avanza|\bven\b", "F", "Voy hacia delante.")):
+            (r"atras|retrocede|retroceder", "B", "Voy hacia atrás."),
+            (r"delante|avanza|avanzar|\bven\b", "F", "Voy hacia delante.")):
         if re.search(patron, t):
             return letra, texto
     return None
 
 
+def consulta_de_datos(frase):
+    # Las preguntas sobre lo que ve y recuerda se contestan con datos reales
+    t = unicodedata.normalize("NFD", frase.lower())
+    t = "".join(c for c in t if c.isalpha() or c == " ")
+    if re.search(r"relacion|junto", t):
+        for nombre, otros in relaciones.items():
+            plano = unicodedata.normalize("NFD", nombre)
+            if "".join(c for c in plano if c.isalpha() or c == " ") in t:
+                mas = sorted(otros, key=otros.get, reverse=True)[:3]
+                return f"Suelo ver {nombre} junto a: {', '.join(mas)}."
+        return "Todavía no tengo esa relación."
+    if re.search(r"\bcuantos?\b.*\b(objetos|cosas)\b|\bque (objetos|cosas) (conoces|sabes|recuerdas)", t):
+        if not memoria:
+            return "Todavía no he guardado ningún objeto."
+        tipos = Counter(m["nombre"] for m in memoria)
+        lista = ", ".join(f"{n} ({c})" for n, c in tipos.most_common())
+        return f"Tengo {len(memoria)} registros guardados, de {len(tipos)} tipos: {lista}."
+    return None
+
+
+def pide_mirar(frase):
+    t = unicodedata.normalize("NFD", frase.lower())
+    t = "".join(c for c in t if c.isalpha() or c == " ")
+    return bool(re.search(r"\bque (ves|estas viendo|hay delante|tienes delante)\b|\bdescribe\b", t))
+
+
+# Todo en el mini PC
+VISION = [("http://localhost:11434", "qwen3-vl:2b-instruct", 320)]
+
+
+def mirar():
+    if ultimo is None:
+        return "No veo nada: revisa la cámara."
+    foto = ultimo.copy()
+    for url, modelo, ancho in VISION:
+        img = cv2.resize(foto, (ancho, ancho * 3 // 4))
+        jpg = cv2.imencode(".jpg", img)[1].tobytes()
+        try:
+            r = requests.post(url + "/api/chat", json={
+                "model": modelo, "stream": False, "think": False,
+                "options": {"num_predict": 80, "temperature": 0.2},
+                "messages": [{"role": "user", "images": [base64.b64encode(jpg).decode()],
+                              "content": "Eres un robot y esto es lo que ves. Descríbelo en "
+                              "español, en primera persona, en dos frases cortas como máximo. "
+                              "Di solo lo que se ve."}]}, timeout=(3, 600))
+            r.raise_for_status()
+            texto = r.json()["message"]["content"].strip()
+            if texto:
+                return texto
+        except (requests.RequestException, KeyError, ValueError) as e:
+            print("Visión:", url, e)
+    return "No he podido describir lo que veo."
+
+
 def responder(frase):
+    if pide_mirar(frase):
+        return mirar()
+    dato = consulta_de_datos(frase)
+    if dato:
+        return dato
     orden = orden_de_movimiento(frase)
     if orden:
-        return orden[1] if enviar(orden[0]) else "No encuentro mi Arduino."
+        return orden[1] if not orden[0] or enviar(orden[0]) else "Sé moverme, pero no encuentro mi placa de control."
     viendo = ", ".join(o["nombre"] for o in objetos) or "nada claro"
     mensajes = [{"role": "system", "content": IDENTIDAD + f" Ahora mismo ves: {viendo}."}]
     for pregunta, respuesta in EJEMPLOS:
@@ -301,6 +419,168 @@ def escuchar():
     return json.loads(rec.FinalResult())["text"]
 
 
+# ---------- "BB-8": ESCUCHAR, PENSAR Y HACER ----------
+MODELO_PLAN = "qwen2.5:3b"
+DESPIERTA = re.compile(r"\b(bebe|bb|be be|bibi|vivi|beibi) ?(ocho|8|eit)\b")
+sonando, descartar, plan_texto, esperando_orden = False, False, "", 0.0
+cancelar_plan = threading.Event()
+
+
+def plano(frase):
+    t = unicodedata.normalize("NFD", frase.lower().replace("-", " "))
+    return "".join(c for c in t if c.isalnum() or c == " ").strip()
+
+
+def parar_todo():
+    global explorando
+    cancelar_plan.set()
+    explorando = False
+    enviar("S")
+
+
+def planificar(orden):
+    viendo = ", ".join(o["nombre"] for o in objetos) or "nada"
+    r = requests.post("http://localhost:11434/api/chat", json={
+        "model": MODELO_PLAN, "stream": False, "format": "json",
+        "options": {"num_predict": 300, "temperature": 0.2},
+        "messages": [{"role": "system", "content":
+            "Eres el planificador de un robot con ruedas. Convierte la petición en JSON: "
+            '{"pasos":[{"accion":"...","valor":"..."}]}. Acciones: avanzar, retroceder, '
+            "izquierda, derecha (valor: número de segundos, de 1 a 5); buscar, acercarse "
+            "(valor: un objeto de la lista); mirar (describe lo que hay); decir (valor: frase); "
+            "esperar (valor: segundos). Objetos que puede reconocer: "
+            + ", ".join(NOMBRES.values()) + ". Si no se puede hacer con estas acciones, "
+            "usa solo decir para explicarlo. Ahora ve: " + viendo + "."},
+            {"role": "user", "content": orden}]}, timeout=600)
+    r.raise_for_status()
+    return json.loads(r.json()["message"]["content"])["pasos"][:8]
+
+
+def encontrar(nombre):
+    return next((o for o in objetos if o["nombre"] == nombre), None)
+
+
+def hacer(accion, valor, cancel):
+    letras = {"avanzar": "F", "retroceder": "B", "izquierda": "L", "derecha": "R"}
+    numero = int(valor) if str(valor).isdigit() else 1
+    if accion in letras:
+        for _ in range(max(1, min(numero, 5))):
+            if cancel.is_set():
+                return True
+            enviar(letras[accion])
+            cancel.wait(1.1)
+    elif accion == "buscar":
+        for _ in range(16):
+            if encontrar(valor) or cancel.wait(3):
+                return True
+            enviar("L")
+        decir(f"No encuentro {valor}.")
+        return False
+    elif accion == "acercarse":
+        for _ in range(30):
+            o = encontrar(valor)
+            if not o:
+                decir(f"He perdido de vista {valor}.")
+                return False
+            x1, y1, x2, y2 = o["caja"]
+            if y2 - y1 > 300:
+                return True
+            centro = (x1 + x2) / 2
+            enviar("L" if centro < 220 else "R" if centro > 420 else "F")
+            if cancel.wait(2):
+                return True
+    elif accion == "mirar":
+        decir(mirar())
+    elif accion == "decir":
+        decir(str(valor))
+    elif accion == "esperar":
+        cancel.wait(min(numero, 30))
+    return True
+
+
+def cumplir(orden, cancel):
+    global plan_texto
+    try:
+        movimiento = orden_de_movimiento(orden)
+        if re.search(r"\bven\b", orden):
+            pasos = [{"accion": "buscar", "valor": "persona"},
+                     {"accion": "acercarse", "valor": "persona"}]
+        elif movimiento and movimiento[0]:
+            enviar(movimiento[0])
+            decir(movimiento[1])
+            return
+        else:
+            plan_texto = f"Pensando cómo hacer: {orden}"
+            pasos = planificar(orden)
+        if cancel.is_set():
+            return
+        plan_texto = "Plan: " + ", ".join(f"{p.get('accion')} {p.get('valor', '')}" for p in pasos)
+        for p in pasos:
+            if cancel.is_set() or not activo:
+                break
+            if not hacer(p.get("accion"), p.get("valor", ""), cancel):
+                break
+        enviar("S")
+    except Exception as e:
+        plan_texto = f"No he podido hacerlo: {e}"
+        decir("No he podido hacerlo.")
+
+
+def oido_texto(texto):
+    # Devuelve True si la frase era para BB-8
+    global esperando_orden, cancelar_plan, plan_texto
+    t = plano(texto)
+    llamada = DESPIERTA.search(t)
+    if llamada:
+        parar_todo()
+        t = t[llamada.end():].strip()
+        if not t:
+            esperando_orden = time.time() + 10
+            plan_texto = "Te escucho..."
+            decir("Sí")
+            return True
+    elif time.time() > esperando_orden or not t:
+        return False
+    esperando_orden = 0.0
+    cancelar_plan.set()
+    cancelar_plan = threading.Event()
+    threading.Thread(target=cumplir, args=(t, cancelar_plan), daemon=True).start()
+    return True
+
+
+def oido():
+    global descartar
+    from vosk import Model, KaldiRecognizer
+    modelo = Model("vosk-model-small-es-0.42")
+    micro = rec = None
+    while True:
+        if not activo:
+            if micro:
+                micro.kill()
+                micro = None
+            time.sleep(0.5)
+            continue
+        if micro and descartar:
+            micro.kill()
+            micro = None
+        if micro is None:
+            descartar = False
+            micro = subprocess.Popen(["arecord", "-q", "-t", "raw", "-f", "S16_LE", "-r", "16000",
+                                      "-c", "1"], stdout=subprocess.PIPE)
+            rec = KaldiRecognizer(modelo, 16000)
+        datos = micro.stdout.read(4000)
+        if not datos:
+            micro.kill()
+            micro = None
+            time.sleep(5)
+        elif sonando:
+            rec.Reset()
+        elif rec.AcceptWaveform(datos):
+            oido_texto(json.loads(rec.Result())["text"])
+        elif DESPIERTA.search(plano(json.loads(rec.PartialResult())["partial"])):
+            enviar("S")  # frena en cuanto oye su nombre
+
+
 # ---------- WEB ----------
 app = Flask(__name__)
 
@@ -321,7 +601,19 @@ def latido():
 def control(orden):
     global activo, ultimo_latido
     ultimo_latido = time.time()
+    global explorando
     activo = orden == "activar"
+    if not activo:
+        parar_todo()
+    return "ok"
+
+
+@app.route("/explorar/<int:si>", methods=["POST"])
+def modo_explorar(si):
+    global explorando
+    explorando = bool(si)
+    if not explorando:
+        enviar("S")
     return "ok"
 
 
@@ -332,7 +624,7 @@ def estado():
     return jsonify(activo=activo, limite_3s=aviso, objetos=visibles, guardados=len(memoria),
                    cpu=psutil.cpu_percent(), ram=psutil.virtual_memory().percent,
                    disco_libre_gb=round(shutil.disk_usage("/").free / 1e9, 1),
-                   temperatura=temps[0].current if temps else None,
+                   temperatura=temps[0].current if temps else None, plan=plan_texto,
                    fps=fps, arduino=bool(glob.glob('/dev/ttyACM*') + glob.glob('/dev/ttyUSB*')))
 
 
@@ -343,6 +635,19 @@ def voz():
     modo_voz = datos.get("modo", "humana")
     if not activo:
         return jsonify(texto="Estoy en reposo: pulsa Activar.")
+    global esperando_orden
+    if datos.get("micro"):
+        esperando_orden = time.time() + 10
+        return jsonify(texto="Te escucho...")
+    if DESPIERTA.search(plano(datos.get("frase", ""))):
+        oido_texto(datos["frase"])
+        return jsonify(texto=f"Tú: {datos['frase']}")
+    global explorando
+    orden = None if datos.get("micro") else orden_de_movimiento(datos.get("frase", ""))
+    if orden:
+        if orden[0]:
+            explorando = False
+        return jsonify(texto=f"BB-8: {responder(datos['frase'])}")
     if not hablando.acquire(blocking=False):
         return jsonify(texto="Espera, todavía estoy contestando.")
     try:
@@ -396,7 +701,9 @@ h2{margin:0 0 10px;font-size:13px;color:#8b949e;text-transform:uppercase}
 <div class="card"><h2>Órdenes</h2><div class="row">
 <button onclick="mandar('avanza')">Avanzar</button><button onclick="mandar('retrocede')">Atrás</button>
 <button onclick="mandar('gira a la izquierda')">Izquierda</button><button onclick="mandar('gira a la derecha')">Derecha</button>
-<button onclick="mandar('para')">Parar</button></div></div>
+<button onclick="mandar('para')">Parar</button>
+<button onclick="fetch('/explorar/1', {method:'POST'})">Explorar</button>
+<button onclick="fetch('/explorar/0', {method:'POST'})">Dejar de explorar</button></div></div>
 <div class="card"><h2>Lo que ve</h2><div id="objs"></div></div>
 </div></div>
 <script>
@@ -421,6 +728,7 @@ new Worker(URL.createObjectURL(new Blob([codigo])));
 function stat(n, v, pct){
   return `<div class="stat"><small>${n}</small><b>${v}</b>${pct == null ? '' : `<div class="bar"><i style="width:${pct}%"></i></div>`}</div>`;
 }
+let planPrevio = '';
 setInterval(async () => {
   const t0 = performance.now();
   try {
@@ -438,6 +746,7 @@ setInterval(async () => {
       const e = document.createElement('div'); e.className = 'obj';
       e.textContent = `${o.nombre} (${o.seguridad}): ${o.color}, ${o.forma}`; return e; }));
     if (!d.objetos.length) $('objs').textContent = 'Nada por ahora';
+    if (d.plan && d.plan !== planPrevio) { planPrevio = d.plan; escribir(d.plan); }
   } catch (e) { $('estado').textContent = 'Sin conexión'; $('estado').className = 'pill off'; $('v').removeAttribute('src'); }
 }, 1000);
 </script>"""
@@ -448,6 +757,6 @@ def inicio():
     return PAGINA
 
 
-for tarea in (capturar, ciclo):
+for tarea in (capturar, ciclo, explorar, oido):
     threading.Thread(target=tarea, daemon=True).start()
 app.run(host="0.0.0.0", port=5000, threaded=True)
