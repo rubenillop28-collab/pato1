@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+telemetria/
+*.csv
+fotos/
+formas.jsonl
+relaciones.json
+descripciones.json
+voz.wav
+.env
