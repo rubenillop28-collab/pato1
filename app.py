@@ -386,7 +386,9 @@ def consulta_de_datos(frase):
 def pide_mirar(frase):
     t = unicodedata.normalize("NFD", frase.lower())
     t = "".join(c for c in t if c.isalpha() or c == " ")
-    return bool(re.search(r"\bque (ves|estas viendo|hay delante|tienes delante)\b|\bdescribe\b", t))
+    return bool(re.search(
+        r"\b(ves|veis|viendo|mirando|describe|describeme)\b|\bpuedes ver(me)?\b|\bmira (esto|eso|aqui)\b"
+        r"|\bque (hay|tienes) (delante|enfrente|ahi)\b|\btengo en la mano\b", t))
 
 
 # Todo en el mini PC
@@ -435,6 +437,9 @@ def elegir_modelo(frase):
 def responder(frase):
     if pide_mirar(frase):
         return mirar()
+    if re.search(r"\b(camara|c\u00e1mara)\b", frase.lower()):
+        return ("S\u00ed, tengo una c\u00e1mara y es mi ojo. Preg\u00fantame qu\u00e9 veo."
+                if ultimo is not None else "Tengo c\u00e1mara, pero ahora no me llega imagen.")
     dato = consulta_de_datos(frase)
     if dato:
         return dato
