@@ -1,8 +1,0 @@
-flask
-psutil
-requests
-numpy
-opencv-python-headless
-ultralytics
-piper-tts
-vosk
