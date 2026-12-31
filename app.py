@@ -1,7 +1,7 @@
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from flask import Flask, Response, jsonify, request
-import base64, glob, json, os, random, re, shutil, subprocess, sys, threading, time, wave
+import base64, glob, json, logging, os, random, re, shutil, subprocess, sys, threading, time, wave
 import cv2
 import numpy as np
 import psutil
@@ -10,7 +10,7 @@ import serial
 import unicodedata
 from ultralytics import YOLO
 
-LIMITE, SIN_PC = 3.0, 15
+LIMITE, SIN_PC = 3.0, 60
 MODELO_CHARLA = "qwen2.5:1.5b"
 NOMBRES = {"clock": "reloj", "bottle": "botella", "cup": "taza", "keyboard": "teclado",
            "mouse": "ratón", "tv": "pantalla", "laptop": "portátil", "cell phone": "móvil",
@@ -39,6 +39,7 @@ if os.path.exists("formas.jsonl"):
 def capturar():
     global ultimo, activo, num_foto, fps
     cam = None
+    fallos = 0
     cuenta, desde = 0, time.time()
     while True:
         if activo and time.time() - ultimo_latido > SIN_PC:
@@ -59,14 +60,20 @@ def capturar():
             cam.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             cam.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
         ok, img = cam.read()
-        ultimo = img if ok else None
+        if ok:
+            ultimo, fallos = img, 0
+        else:
+            fallos += 1
+            time.sleep(0.05)
         if ok:
             num_foto += 1
             cuenta += 1
         if time.time() - desde >= 2:
             fps = round(cuenta / (time.time() - desde), 1)
             cuenta, desde = 0, time.time()
-        if not ok:
+        if fallos >= 20:
+            print("La cámara ha dejado de responder: la reabro")
+            ultimo, fallos = None, 0
             cam.release()
             cam = None
             time.sleep(1)
@@ -639,6 +646,20 @@ def oido():
 
 # ---------- WEB ----------
 app = Flask(__name__)
+logging.getLogger("werkzeug").setLevel(logging.ERROR)  # menos ruido en el registro
+
+
+@app.route("/foto.jpg")
+def foto_actual():
+    if ultimo is None:
+        return "", 503
+    img = ultimo.copy()
+    for o in objetos:
+        x1, y1, x2, y2 = o["caja"]
+        cv2.rectangle(img, (x1, y1), (x2, y2), (0, 165, 255), 2)
+        cv2.putText(img, o["nombre"], (x1, y1 + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 165, 255), 2)
+    jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
+    return Response(jpg, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.route("/video")
@@ -764,9 +785,26 @@ h2{margin:0 0 10px;font-size:13px;color:#8b949e;text-transform:uppercase}
 </div></div>
 <script>
 const $ = id => document.getElementById(id);
+let activoAhora = false;
+const pausa = ms => new Promise(r => setTimeout(r, ms));
+async function camara(){
+  for (;;) {
+    if (!activoAhora) { await pausa(500); continue; }
+    try {
+      const r = await fetch('/foto.jpg', {cache: 'no-store', signal: AbortSignal.timeout(4000)});
+      if (r.ok) {
+        const vieja = $('v').src;
+        $('v').src = URL.createObjectURL(await r.blob());
+        if (vieja.startsWith('blob:')) URL.revokeObjectURL(vieja);
+      } else await pausa(500);
+    } catch (e) { await pausa(1000); }
+    await pausa(70);
+  }
+}
+camara();
 async function orden(o){
   await fetch('/control/' + o, {method:'POST'});
-  if (o === 'activar') $('v').src = '/video?' + Date.now(); else $('v').removeAttribute('src');
+  activoAhora = o === 'activar';
 }
 function escribir(t){ $('chat').textContent += t + String.fromCharCode(10); $('chat').scrollTop = 1e9; }
 async function pedir(cuerpo){
@@ -791,8 +829,7 @@ setInterval(async () => {
     const d = await (await fetch('/estado')).json();
     $('estado').textContent = d.activo ? 'Activo' : 'En reposo';
     $('estado').className = 'pill ' + (d.activo ? 'on' : '');
-    if (d.activo && !$('v').getAttribute('src')) $('v').src = '/video?' + Date.now();
-    if (!d.activo) $('v').removeAttribute('src');
+    activoAhora = d.activo;
     $('stats').innerHTML = stat('CPU', d.cpu + ' %', d.cpu) + stat('RAM', d.ram + ' %', d.ram) +
       stat('Temperatura', d.temperatura == null ? '-' : Math.round(d.temperatura) + ' °C') +
       stat('Disco libre', d.disco_libre_gb + ' GB') + stat('Cámara', d.activo ? d.fps + ' fps' : '-') +
@@ -803,7 +840,7 @@ setInterval(async () => {
       e.textContent = `${o.nombre} (${o.seguridad}): ${o.color}, ${o.forma}${o.distancia_cm ? ', a unos ' + o.distancia_cm + ' cm' : ''}`; return e; }));
     if (!d.objetos.length) $('objs').textContent = 'Nada por ahora';
     if (d.plan && d.plan !== planPrevio) { planPrevio = d.plan; escribir(d.plan); }
-  } catch (e) { $('estado').textContent = 'Sin conexión'; $('estado').className = 'pill off'; $('v').removeAttribute('src'); }
+  } catch (e) { $('estado').textContent = 'Sin conexión'; $('estado').className = 'pill off'; }
 }, 1000);
 </script>"""
 
