@@ -11,6 +11,7 @@ import unicodedata
 from ultralytics import YOLO
 
 LIMITE, SIN_PC = 3.0, 60
+AUTONOMO = True  # False: se desactiva si pierde el contacto con tu PC
 MODELO_CHARLA = "qwen2.5:1.5b"
 NOMBRES = {"clock": "reloj", "bottle": "botella", "cup": "taza", "keyboard": "teclado",
            "mouse": "ratón", "tv": "pantalla", "laptop": "portátil", "cell phone": "móvil",
@@ -24,7 +25,8 @@ os.makedirs("fotos", exist_ok=True)
 yolo = YOLO("yolo11s.pt")
 yolo(np.zeros((480, 640, 3), np.uint8), imgsz=416, verbose=False)
 
-activo, ultimo_latido = False, 0.0
+activo, ultimo_latido = True, 0.0  # arranca ya activo
+emergencia = False
 num_foto, fps = 0, 0.0
 ultimo, objetos, aviso = None, [], "-"
 historial, memoria = {}, []
@@ -42,7 +44,7 @@ def capturar():
     fallos = 0
     cuenta, desde = 0, time.time()
     while True:
-        if activo and time.time() - ultimo_latido > SIN_PC:
+        if activo and not AUTONOMO and time.time() - ultimo_latido > SIN_PC:
             activo = False
             print("Sin contacto con el PC: desactivado")
         if not activo:
@@ -135,6 +137,32 @@ def hay_obstaculo():
     return False
 
 
+TONOS = [(0, 255, 0), (255, 0, 0), (0, 0, 255), (0, 255, 255), (255, 0, 255), (255, 255, 0)]
+personas = []
+
+
+def huella_ropa(zona):
+    alto, ancho = zona.shape[:2]
+    torso = zona[alto // 5: alto * 11 // 20, ancho // 4: ancho * 3 // 4]
+    h = cv2.calcHist([cv2.cvtColor(torso, cv2.COLOR_BGR2HSV)], [0, 1, 2], None,
+                     [12, 4, 4], [0, 180, 0, 256, 0, 256])
+    cv2.normalize(h, h, 0, 1, cv2.NORM_MINMAX)
+    return h.flatten(), color_de(torso)
+
+
+def parecidas(a, b):
+    return cv2.compareHist(np.float32(a), np.float32(b), cv2.HISTCMP_CORREL)
+
+
+def quien_es(huella):
+    for i, otra in enumerate(personas):
+        if parecidas(huella, otra) > 0.6:
+            return i
+    personas.append(huella)
+    del personas[:-12]
+    return len(personas) - 1
+
+
 def analizar(img):
     r = yolo(img, imgsz=416, conf=0.55, verbose=False)[0]
     salida = []
@@ -148,11 +176,16 @@ def analizar(img):
         h = historial.setdefault(clave, deque(maxlen=7))
         dentro = zona[zona.shape[0] // 4: 3 * zona.shape[0] // 4,
                       zona.shape[1] // 4: 3 * zona.shape[1] // 4]
-        h.append((forma_de(zona), color_de(dentro)))
+        # Lo que ya conoce no lo vuelve a analizar
+        sabido = next((m for m in memoria if m["nombre"] == nombre), None)
+        h.append((sabido["forma"] if sabido else forma_de(zona), color_de(dentro)))
         salida.append({"distancia_cm": distancia_cm(nombre, y2 - y1), "nombre": nombre, "seguridad": f"{float(p):.0%}",
                        "forma": Counter(f for f, _ in h).most_common(1)[0][0],
                        "color": Counter(k for _, k in h).most_common(1)[0][0],
                        "caja": (x1, y1, x2, y2), "lecturas": len(h)})
+        if nombre == "persona":
+            huella, ropa = huella_ropa(zona)
+            salida[-1].update(huella=huella, color=ropa, tono=TONOS[quien_es(huella) % len(TONOS)])
     return salida
 
 
@@ -250,7 +283,7 @@ def video():
         enviada, img = num_foto, ultimo.copy()
         for o in objetos:
             x1, y1, x2, y2 = o["caja"]
-            cv2.rectangle(img, (x1, y1), (x2, y2), (0, 165, 255), 2)
+            cv2.rectangle(img, (x1, y1), (x2, y2), o.get("tono", (0, 165, 255)), 2)
             cv2.putText(img, o["nombre"], (x1, y1 + 22),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 165, 255), 2)
         jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
@@ -330,6 +363,8 @@ def enviar(letra):
 
 def _enviar(letra):
     global arduino
+    if emergencia and letra in "FBLR":
+        return True  # parada de emergencia: no se mueve nada
     try:
         if arduino is None:
             puertos = sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*"))
@@ -453,7 +488,7 @@ def estudiar():
     # Cuando nadie le pide nada, describe a fondo un objeto nuevo y lo recuerda
     while True:
         time.sleep(5)
-        if not activo or sonando or explorando or time.time() - ultima_peticion < 60:
+        if not activo or sonando or explorando or time.time() - ultima_peticion < 60 or objetivo is not None:
             continue
         o = next((o for o in objetos if o["nombre"] != "persona"
                   and o["nombre"] not in descripciones and o["lecturas"] >= 3), None)
@@ -547,8 +582,78 @@ def plano(frase):
     return "".join(c for c in t if c.isalnum() or c == " ").strip()
 
 
+objetivo = None
+
+
+def empezar_seguir():
+    global objetivo, explorando
+    explorando = False
+    for _ in range(16):  # por si la cámara acaba de encenderse
+        gente = [o for o in objetos if o["nombre"] == "persona"]
+        if gente:
+            yo = max(gente, key=lambda o: (o["caja"][2] - o["caja"][0]) * (o["caja"][3] - o["caja"][1]))
+            objetivo = yo["huella"]
+            return f"Te sigo. Llevas ropa de color {yo['color']}."
+        time.sleep(0.5)
+    return "No veo a nadie a quien seguir."
+
+
+def seguir():
+    global objetivo
+    visto, lado = time.time(), "L"
+    while True:
+        time.sleep(0.6)
+        meta = objetivo
+        if meta is None or not activo:
+            visto = time.time()
+            continue
+        gente = [(parecidas(o["huella"], meta), o) for o in objetos if o["nombre"] == "persona"]
+        nota, o = max(gente, key=lambda g: g[0], default=(0, None))
+        if nota > 0.6:
+            visto = time.time()
+            x1, y1, x2, y2 = o["caja"]
+            centro = (x1 + x2) / 2
+            if centro < 220:
+                lado = "L"
+                enviar("L")
+            elif centro > 420:
+                lado = "R"
+                enviar("R")
+            else:
+                enviar("F" if y2 - y1 < 240 else "S")
+        elif time.time() - visto > 20:
+            objetivo = None
+            enviar("S")
+            decir("Te he perdido.")
+        elif time.time() - visto > 4:
+            enviar(lado)  # te busca hacia el lado por el que saliste
+            time.sleep(2)
+        else:
+            enviar("S")
+
+
+def vigilar_emergencia():
+    # La Pico contesta E (botón pulsado) u O (todo bien)
+    global emergencia, arduino
+    while True:
+        time.sleep(0.3)
+        linea = b""
+        with cerrojo_pico:
+            if _enviar("?"):
+                try:
+                    linea = arduino.readline().strip()
+                except (serial.SerialException, OSError):
+                    arduino = None
+        if linea == b"E" and not emergencia:
+            emergencia = True
+            parar_todo()
+        elif linea == b"O":
+            emergencia = False
+
+
 def parar_todo():
-    global explorando
+    global explorando, objetivo
+    objetivo = None
     cancelar_plan.set()
     explorando = False
     enviar("S")
@@ -618,6 +723,9 @@ def cumplir(orden, cancel):
     global plan_texto
     try:
         movimiento = orden_de_movimiento(orden)
+        if re.search(r"\b(sigueme|siguenos)\b", orden):
+            decir(empezar_seguir())
+            return
         if re.search(r"\bven\b", orden):
             pasos = [{"accion": "buscar", "valor": "persona"},
                      {"accion": "acercarse", "valor": "persona"}]
@@ -644,10 +752,11 @@ def cumplir(orden, cancel):
 
 def oido_texto(texto):
     # Devuelve True si la frase era para BB-8
-    global esperando_orden, cancelar_plan, plan_texto
+    global esperando_orden, cancelar_plan, plan_texto, activo, ultimo_latido
     t = plano(texto)
     llamada = DESPIERTA.search(t)
     if llamada:
+        activo, ultimo_latido = True, time.time()
         parar_todo()
         t = t[llamada.end():].strip()
         if not t:
@@ -670,12 +779,6 @@ def oido():
     modelo = Model("vosk-model-small-es-0.42")
     micro = rec = None
     while True:
-        if not activo:
-            if micro:
-                micro.kill()
-                micro = None
-            time.sleep(0.5)
-            continue
         if micro and descartar:
             micro.kill()
             micro = None
@@ -694,7 +797,8 @@ def oido():
         elif rec.AcceptWaveform(datos):
             oido_texto(json.loads(rec.Result())["text"])
         elif DESPIERTA.search(plano(json.loads(rec.PartialResult())["partial"])):
-            enviar("S")  # frena en cuanto oye su nombre
+            if activo:
+                enviar("S")  # frena en cuanto oye su nombre
 
 
 # ---------- WEB ----------
@@ -709,7 +813,7 @@ def foto_actual():
     img = ultimo.copy()
     for o in objetos:
         x1, y1, x2, y2 = o["caja"]
-        cv2.rectangle(img, (x1, y1), (x2, y2), (0, 165, 255), 2)
+        cv2.rectangle(img, (x1, y1), (x2, y2), o.get("tono", (0, 165, 255)), 2)
         cv2.putText(img, o["nombre"], (x1, y1 + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 165, 255), 2)
     jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
     return Response(jpg, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
@@ -750,11 +854,11 @@ def modo_explorar(si):
 @app.route("/estado")
 def estado():
     temps = psutil.sensors_temperatures().get("k10temp")
-    visibles = [{k: v for k, v in o.items() if k not in ("caja", "lecturas")} for o in objetos]
+    visibles = [{k: v for k, v in o.items() if k not in ("caja", "lecturas", "huella", "tono")} for o in objetos]
     return jsonify(activo=activo, limite_3s=aviso, objetos=visibles, guardados=len(memoria),
                    cpu=psutil.cpu_percent(), ram=psutil.virtual_memory().percent,
                    disco_libre_gb=round(shutil.disk_usage("/").free / 1e9, 1),
-                   temperatura=temps[0].current if temps else None, plan=plan_texto, modelo=ultimo_modelo,
+                   temperatura=temps[0].current if temps else None, plan=plan_texto, emergencia=emergencia, modelo=ultimo_modelo,
                    fps=fps, arduino=bool(glob.glob('/dev/ttyACM*') + glob.glob('/dev/ttyUSB*')))
 
 
@@ -775,10 +879,13 @@ def voz():
         oido_texto(datos["frase"])
         return jsonify(texto=f"Tú: {datos['frase']}")
     global explorando
+    if re.search(r"\b(sigueme|siguenos)\b", plano(datos.get("frase", ""))):
+        return jsonify(texto=f"BB-8: {empezar_seguir()}")
     orden = None if datos.get("micro") else orden_de_movimiento(datos.get("frase", ""))
     if orden:
         if orden[0]:
             explorando = False
+            parar_todo()
         return jsonify(texto=f"BB-8: {responder(datos['frase'])}")
     if not hablando.acquire(blocking=False):
         return jsonify(texto="Espera, todavía estoy contestando.")
@@ -834,6 +941,7 @@ h2{margin:0 0 10px;font-size:13px;color:#8b949e;text-transform:uppercase}
 <button onclick="mandar('avanza')">Avanzar</button><button onclick="mandar('retrocede')">Atrás</button>
 <button onclick="mandar('gira a la izquierda')">Izquierda</button><button onclick="mandar('gira a la derecha')">Derecha</button>
 <button onclick="mandar('para')">Parar</button>
+<button onclick="mandar('sigueme')">Sígueme</button>
 <button onclick="fetch('/explorar/1', {method:'POST'})">Explorar</button>
 <button onclick="fetch('/explorar/0', {method:'POST'})">Dejar de explorar</button></div></div>
 <div class="card"><h2>Lo que ve</h2><div id="objs"></div></div>
@@ -885,6 +993,7 @@ setInterval(async () => {
     $('estado').textContent = d.activo ? 'Activo' : 'En reposo';
     $('estado').className = 'pill ' + (d.activo ? 'on' : '');
     activoAhora = d.activo;
+    if (d.emergencia) { $('estado').textContent = 'PARADA DE EMERGENCIA'; $('estado').className = 'pill off'; }
     $('stats').innerHTML = stat('CPU', d.cpu + ' %', d.cpu) + stat('RAM', d.ram + ' %', d.ram) +
       stat('Temperatura', d.temperatura == null ? '-' : Math.round(d.temperatura) + ' °C') +
       stat('Disco libre', d.disco_libre_gb + ' GB') + stat('Cámara', d.activo ? d.fps + ' fps' : '-') +
@@ -905,6 +1014,6 @@ def inicio():
     return PAGINA
 
 
-for tarea in (capturar, ciclo, explorar, oido, estudiar):
+for tarea in (capturar, ciclo, explorar, oido, estudiar, seguir, vigilar_emergencia):
     threading.Thread(target=tarea, daemon=True).start()
 app.run(host="0.0.0.0", port=5000, threaded=True)
