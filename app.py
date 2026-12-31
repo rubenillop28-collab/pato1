@@ -402,7 +402,7 @@ def mirar():
         jpg = cv2.imencode(".jpg", img)[1].tobytes()
         try:
             r = requests.post(url + "/api/chat", json={
-                "model": modelo, "stream": False, "think": False,
+                "model": modelo, "stream": False, "think": False, "keep_alive": -1,
                 "options": {"num_predict": 80, "temperature": 0.2},
                 "messages": [{"role": "user", "images": [base64.b64encode(jpg).decode()],
                               "content": "Eres un robot y esto es lo que ves. Descríbelo en "
@@ -415,6 +415,21 @@ def mirar():
         except (requests.RequestException, KeyError, ValueError) as e:
             print("Visión:", url, e)
     return "No he podido describir lo que veo."
+
+
+# ---------- SELECTOR: qué IA usa cada petición (son reglas, tarda menos de 1 ms) ----------
+MODELO_LISTO = "qwen2.5:3b"
+ultimo_modelo = "-"
+
+
+def elegir_modelo(frase):
+    global ultimo_modelo
+    t = unicodedata.normalize("NFD", frase.lower())
+    t = "".join(c for c in t if c.isalpha() or c == " ")
+    dificil = len(t.split()) > 12 or re.search(
+        r"\b(por que|explica|explicame|como (funciona|se|puedo)|diferencia|calcula|cuenta(me)? (un|una)|piensa)\b", t)
+    ultimo_modelo, largo = (MODELO_LISTO, 120) if dificil else (MODELO_CHARLA, 50)
+    return ultimo_modelo, largo
 
 
 def responder(frase):
@@ -432,10 +447,11 @@ def responder(frase):
         mensajes += [{"role": "user", "content": pregunta},
                      {"role": "assistant", "content": respuesta}]
     mensajes += conversacion + [{"role": "user", "content": frase}]
+    modelo, largo = elegir_modelo(frase)
     r = requests.post("http://localhost:11434/api/chat", json={
-        "model": MODELO_CHARLA, "stream": False, "keep_alive": -1,
-        "options": {"num_predict": 50, "temperature": 0.4},
-        "messages": mensajes}, timeout=120)
+        "model": modelo, "stream": False, "keep_alive": -1,
+        "options": {"num_predict": largo, "temperature": 0.4},
+        "messages": mensajes}, timeout=300)
     r.raise_for_status()
     texto = r.json()["message"]["content"].strip()
     conversacion.extend([{"role": "user", "content": frase},
@@ -476,7 +492,7 @@ def parar_todo():
 def planificar(orden):
     viendo = ", ".join(o["nombre"] for o in objetos) or "nada"
     r = requests.post("http://localhost:11434/api/chat", json={
-        "model": MODELO_PLAN, "stream": False, "format": "json",
+        "model": MODELO_PLAN, "stream": False, "format": "json", "keep_alive": -1,
         "options": {"num_predict": 300, "temperature": 0.2},
         "messages": [{"role": "system", "content":
             "Eres el planificador de un robot con ruedas. Convierte la petición en JSON: "
@@ -659,7 +675,7 @@ def estado():
     return jsonify(activo=activo, limite_3s=aviso, objetos=visibles, guardados=len(memoria),
                    cpu=psutil.cpu_percent(), ram=psutil.virtual_memory().percent,
                    disco_libre_gb=round(shutil.disk_usage("/").free / 1e9, 1),
-                   temperatura=temps[0].current if temps else None, plan=plan_texto,
+                   temperatura=temps[0].current if temps else None, plan=plan_texto, modelo=ultimo_modelo,
                    fps=fps, arduino=bool(glob.glob('/dev/ttyACM*') + glob.glob('/dev/ttyUSB*')))
 
 
@@ -776,7 +792,7 @@ setInterval(async () => {
       stat('Temperatura', d.temperatura == null ? '-' : Math.round(d.temperatura) + ' °C') +
       stat('Disco libre', d.disco_libre_gb + ' GB') + stat('Cámara', d.activo ? d.fps + ' fps' : '-') +
       stat('Latencia', Math.round(performance.now() - t0) + ' ms') +
-      stat('Arduino', d.arduino ? 'Conectado' : 'No') + stat('Memoria', d.guardados + ' objetos');
+      stat('Arduino', d.arduino ? 'Conectado' : 'No') + stat('Memoria', d.guardados + ' objetos') + stat('Último modelo', d.modelo);
     $('objs').replaceChildren(...d.objetos.map(o => {
       const e = document.createElement('div'); e.className = 'obj';
       e.textContent = `${o.nombre} (${o.seguridad}): ${o.color}, ${o.forma}${o.distancia_cm ? ', a unos ' + o.distancia_cm + ' cm' : ''}`; return e; }));
