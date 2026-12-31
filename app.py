@@ -441,9 +441,62 @@ def elegir_modelo(frase):
     return ultimo_modelo, largo
 
 
+# ---------- APRENDER EN SEGUNDO PLANO ----------
+ultima_peticion = 0.0
+descripciones = {}
+if os.path.exists("descripciones.json"):
+    with open("descripciones.json", encoding="utf-8") as f:
+        descripciones = json.load(f)
+
+
+def estudiar():
+    # Cuando nadie le pide nada, describe a fondo un objeto nuevo y lo recuerda
+    while True:
+        time.sleep(5)
+        if not activo or sonando or explorando or time.time() - ultima_peticion < 60:
+            continue
+        o = next((o for o in objetos if o["nombre"] != "persona"
+                  and o["nombre"] not in descripciones and o["lecturas"] >= 3), None)
+        if o is None or ultimo is None:
+            continue
+        x1, y1, x2, y2 = o["caja"]
+        zona = ultimo[y1:y2, x1:x2].copy()
+        escala = 320 / max(zona.shape[:2])
+        jpg = cv2.imencode(".jpg", cv2.resize(zona, None, fx=escala, fy=escala))[1].tobytes()
+        try:
+            r = requests.post("http://localhost:11434/api/chat", json={
+                "model": "qwen3-vl:2b-instruct", "stream": False, "keep_alive": -1,
+                "options": {"num_predict": 60, "temperature": 0.2},
+                "messages": [{"role": "user", "images": [base64.b64encode(jpg).decode()],
+                              "content": f"Esto es un objeto ({o['nombre']}). Descríbelo en una "
+                              "sola frase corta en español: color, forma y para qué sirve."}]},
+                timeout=900)
+            r.raise_for_status()
+            texto = r.json()["message"]["content"].strip()
+            if texto:
+                descripciones[o["nombre"]] = texto
+                with open("descripciones.json", "w", encoding="utf-8") as f:
+                    json.dump(descripciones, f, ensure_ascii=False)
+                print("Aprendido:", o["nombre"])
+        except (requests.RequestException, KeyError, ValueError) as e:
+            print("No pude estudiar:", e)
+
+
+def que_veo(frase):
+    # Respuesta al momento con lo aprendido; "míralo con detalle" vuelve a mirar
+    if re.search(r"detalle|f[ií]jate|m[ií]ralo bien", frase.lower()) or not objetos:
+        return mirar()
+    partes = []
+    for o in objetos:
+        sabido = descripciones.get(o["nombre"])
+        partes.append(f"Veo {o['nombre']}. {sabido}" if sabido
+                      else f"Veo {o['nombre']} de color {o['color']}; todavía lo estoy estudiando.")
+    return " ".join(dict.fromkeys(partes))
+
+
 def responder(frase):
     if pide_mirar(frase):
-        return mirar()
+        return que_veo(frase)
     if re.search(r"\b(camara|c\u00e1mara)\b", frase.lower()):
         return ("S\u00ed, tengo una c\u00e1mara y es mi ojo. Preg\u00fantame qu\u00e9 veo."
                 if ultimo is not None else "Tengo c\u00e1mara, pero ahora no me llega imagen.")
@@ -708,6 +761,8 @@ def estado():
 @app.route("/voz", methods=["POST"])
 def voz():
     global modo_voz
+    global ultima_peticion
+    ultima_peticion = time.time()
     datos = request.get_json()
     modo_voz = datos.get("modo", "humana")
     if not activo:
@@ -850,6 +905,6 @@ def inicio():
     return PAGINA
 
 
-for tarea in (capturar, ciclo, explorar, oido):
+for tarea in (capturar, ciclo, explorar, oido, estudiar):
     threading.Thread(target=tarea, daemon=True).start()
 app.run(host="0.0.0.0", port=5000, threaded=True)
