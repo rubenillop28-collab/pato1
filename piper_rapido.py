@@ -1,0 +1,120 @@
+"""Un proceso Piper local reutilizable. El audio precalculado es solo de frases públicas."""
+import atexit
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import wave
+
+MODELO="es_ES-davefx-medium.onnx"
+FIJAS=("¡Hola! Qué bien tenerte por aquí.", "¡Hola! Aquí estoy, con ganas de conversar.",
+       "Soy BB-8, un robot casero que piensa dentro de su mini PC.",
+       "Hola, ¿me oyes bien?", "Sí", "¡Hasta luego!", "¡De nada!", "¡Aquí estoy!",
+       "Mi inteligencia funciona en local, dentro de mi ordenador.")
+
+def servicio(fd):
+    with socket.socket(fileno=fd) as canal:
+        if os.getenv("BB8_PIPER_NICE","1")=="1":
+            os.nice(5)
+        try:
+            from piper import PiperVoice
+        except ImportError:
+            from piper_tts import PiperVoice
+        voz=PiperVoice.load(MODELO)
+        if not hasattr(voz,"synthesize_wav"):
+            return
+        with canal.makefile("rb") as lector:
+            for linea in lector:
+                texto,ruta=json.loads(linea)
+                with wave.open(ruta,"wb") as w:
+                    voz.synthesize_wav(texto,w)
+                canal.sendall(b"K")
+
+class Motor:
+    def __init__(self):
+        self.lock=threading.RLock()
+        self.canal=self.hijo=None
+        self.cache={}
+        self.fallo=False
+        self.uso=threading.local()
+        self.ocupado=threading.Event()
+    def cerrar(self):
+        with self.lock:
+            if self.canal:
+                self.canal.close()
+                self.canal=None
+            if self.hijo:
+                if self.hijo.poll() is None:
+                    self.hijo.terminate()
+                    try: self.hijo.wait(timeout=.4)
+                    except subprocess.TimeoutExpired: self.hijo.kill()
+                self.hijo.wait()
+                self.hijo=None
+    def iniciar(self):
+        a,b=socket.socketpair()
+        self.canal=a
+        with b:
+            self.hijo=subprocess.Popen([sys.executable,str(Path(__file__).resolve()),str(b.fileno())],
+                        pass_fds=(b.fileno(),),stdin=subprocess.DEVNULL)
+        a.settimeout(.05)
+    def generar(self,texto,ruta,cancelar,fondo=False):
+        self.uso.tipo="cli"
+        if os.getenv("BB8_PIPER_RAPIDO","1")!="1" or not Path(MODELO).is_file():
+            return False
+        if not fondo: self.ocupado.set()
+        try:
+            with self.lock:
+                if cancelar(): return False
+                if texto in self.cache:
+                    Path(ruta).write_bytes(self.cache[texto])
+                    self.uso.tipo="cache"
+                    return True
+                if self.fallo or len(texto)>8000: return False
+                try:
+                    if not self.canal: self.iniciar()
+                    self.canal.sendall(json.dumps([texto,ruta],ensure_ascii=False).encode()+b"\n")
+                    fin=time.monotonic()+60
+                    while True:
+                        if cancelar():
+                            self.cerrar()
+                            return False
+                        if time.monotonic()>fin: raise TimeoutError()
+                        try: marca=self.canal.recv(1)
+                        except socket.timeout: continue
+                        if marca!=b"K": raise OSError("Piper sin respuesta")
+                        break
+                    with wave.open(ruta,"rb") as w:
+                        if not w.getnframes(): raise ValueError("Audio vacío")
+                    if texto in FIJAS and Path(ruta).stat().st_size<=512000:
+                        self.cache[texto]=Path(ruta).read_bytes()
+                    self.uso.tipo="residente"
+                    return True
+                except (OSError,ValueError,EOFError,wave.Error,subprocess.SubprocessError) as e:
+                    self.cerrar()
+                    self.fallo=True
+                    print("Piper residente no disponible, se usará la CLI:",type(e).__name__,flush=True)
+                    return False
+        finally:
+            if not fondo: self.ocupado.clear()
+    def precargar(self,disponible):
+        if os.getenv("BB8_PREPARAR_VOZ","1")!="1": return
+        time.sleep(5)
+        with tempfile.TemporaryDirectory(prefix="bb8-pre-") as d:
+            for texto in FIJAS:
+                for _ in range(30):
+                    if disponible() and not self.ocupado.is_set(): break
+                    time.sleep(1)
+                else: return
+                if not self.generar(texto,os.path.join(d,"f.wav"),self.ocupado.is_set,True):
+                    return
+                time.sleep(.6)
+
+motor=Motor()
+atexit.register(motor.cerrar)
+if __name__=="__main__":
+    servicio(int(sys.argv[1]))
