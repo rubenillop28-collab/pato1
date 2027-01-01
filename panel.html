@@ -1,0 +1,314 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BB-8 · Centro de control</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#142938;background:#edf1f3;font:15px/1.45 system-ui,sans-serif;--accent:#ff913b}
+header{background:#102431;color:white;position:sticky;top:0;z-index:5;box-shadow:0 2px 6px #13253324}
+main,.top{width:min(1360px,95%);margin:auto}.top,.row,.title,.tools,nav{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.top{padding:14px 0}.logo{width:37px;height:37px;background:radial-gradient(circle,#152733 19%,white 21% 31%,#ff943b 33% 54%,white 56%);border-radius:50%;border:2px solid white}
+h1,h2,p{margin:0}h1{font-size:23px;letter-spacing:-1px}h2{font-size:18px;letter-spacing:-.4px;margin-bottom:12px}
+small,.sub{color:#536b79;font-size:13px;overflow-wrap:anywhere}header small{color:#ffb472;font-weight:650}.pill{margin-right:auto;color:#c6d6df}.on{color:#69e8bf}.off{color:#ff998b}
+button,select,input{font:inherit;font-size:14px;color:inherit;max-width:100%;padding:10px 13px;border-radius:9px;border:1px solid #cbd6dc;background:white}
+button{font-weight:620;cursor:pointer}button:hover,select:hover{border-color:#e77621;background:#fff2e8;color:#142938}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #359bbe}
+header button{background:#233e50;border-color:#446073}.stop,.stop:hover{background:#b42b32;border-color:#ef6965;color:white}
+.main{background:var(--accent);border-color:#f48832;color:#172734}
+nav{margin:16px 0;gap:22px;border-bottom:1px solid #cdd7db}nav button{background:none;border:0;border-bottom:3px solid transparent;border-radius:0;padding:10px 0;color:#586e7b}
+nav button[aria-selected=true]{border-color:#f08028;color:#102431}
+.grid{display:grid;grid-template-columns:1.15fr 1fr;gap:16px;align-items:start;padding-bottom:24px}.card,.meter{padding:18px;background:white;border-radius:15px;border:1px solid #d6e0e5;box-shadow:0 3px 8px #18384006;min-width:0}
+.meters,.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
+.meter{display:grid;grid-template-columns:auto 1fr;align-items:end;gap:2px 10px;padding:13px 17px}
+.meter small{grid-column:1/-1}.meter b{font-size:clamp(20px,2vw,29px);letter-spacing:-1px;line-height:1.3}
+canvas{width:100%;height:34px;min-width:0}.title{justify-content:space-between;margin-bottom:12px}.title h2{margin:0}
+.screen{background:radial-gradient(ellipse,#223c4c,#10202c);position:relative;display:grid;place-items:center;aspect-ratio:16/10;border-radius:11px;overflow:hidden;color:#bacdd7}
+#v{position:absolute;width:100%;height:100%;object-fit:contain}#v:not([src]){display:none}
+#objs{display:flex;gap:7px;flex-wrap:wrap;margin-top:12px;color:#516471;font-size:14px}.obj{background:#eff4f6;padding:6px 10px;border-radius:6px;overflow-wrap:anywhere;margin:3px 0}
+#chat{height:clamp(230px,23vw,343px);overflow:auto;display:flex;flex-direction:column;gap:10px;background:#f4f7f8;padding:14px;border-radius:10px}
+#chat:empty:before{content:'Escribe un mensaje o activa la escucha.';margin:auto;text-align:center;color:#597180}
+.msg{max-width:93%;background:white;padding:10px 14px;border-radius:12px 12px 12px 2px;white-space:pre-wrap;overflow-wrap:anywhere}
+.yo{align-self:flex-end;background:#173749;color:white;border-radius:12px 12px 2px}
+#frase,#nota{flex:1;min-width:100px}.row{margin:10px 0}.tools{margin:12px 0}label,summary{font-size:14px;cursor:pointer}input[type=checkbox]{accent-color:#e67922}
+.stats{grid-template-columns:repeat(auto-fit,minmax(156px,1fr))}.stat{padding:10px;background:#f3f6f7;border-radius:10px;overflow-wrap:anywhere}.stat b{display:block;font-size:17px}
+.bar{margin-top:5px;height:4px;background:#d8e3e7}.bar i{display:block;height:100%;background:#16887c}.stats small:last-child{grid-column:1/-1}
+#atencion,#sensores,#audioExtra,#ramInfo,#recuerdo{display:block;margin:10px 0;overflow-wrap:anywhere}#estadoCam,#vozEstado{font-weight:600}
+[hidden]{display:none!important}.wide{grid-column:1/-1}
+@media(max-width:850px){.grid{grid-template-columns:1fr}.meters{grid-template-columns:1fr 1fr}.top{gap:6px}.top button{padding:8px;font-size:13px}.meter{padding:10px}.card{padding:14px}.logo{width:29px;height:29px}nav{gap:16px}.pill{font-size:13px}.sub{font-size:12px}}
+@media(max-width:540px){.top{padding:8px 0}.pill{width:40%}header small{font-size:11px}.meters{gap:7px}nav{margin:6px 0 11px}nav button{font-size:13px}.meter b{font-size:19px}#chat{height:215px}.screen{aspect-ratio:4/3}}
+</style>
+<header><div class="top"><span class="logo"></span><h1>BB-8</h1><small>v2.3 · Simulación</small><span class="pill" id="estado">Conectando…</span>
+<button onclick="orden('activar')">Activar</button><button onclick="orden('desactivar')">Desactivar</button>
+<button class="stop" onclick="silenciar();fetch('/parar',{method:'POST'})">■ Parar y cancelar</button></div></header>
+<main><nav><button aria-selected="true" onclick="vista(0)">Control</button><button onclick="vista(1)">Memoria y modelos</button><button onclick="vista(2)">Rendimiento</button></nav>
+<div class="meters" id="meters"></div>
+<section class="grid"><div class="card"><div class="title"><h2>Cámara</h2><small id="estadoCam">Esperando imagen</small><button id="pausaCam">Pausar vídeo</button></div>
+<div class="screen"><span id="sinCam">Esperando imagen</span><img id="v" alt="Vista de la cámara"></div>
+<div id="objs"></div></div>
+<div class="card"><div class="title"><h2>Conversación</h2><small id="vozEstado" aria-live="polite"></small></div>
+<div role="log" id="chat"></div><div class="row"><input id="frase" autocomplete="off" placeholder="Escríbele a BB-8" aria-label="Mensaje"><button class="main" onclick="hablar(false)">Enviar</button><button onclick="hablar(true)">Escuchar</button></div>
+<div class="tools"><select id="modo" aria-label="Voz"><option value="humana">Voz humana</option><option value="robot">Pitidos</option></select>
+<select id="destino" aria-label="Salida"><option value="navegador">Este navegador</option><option value="beelink">Beelink</option><option value="ambos">Ambos</option></select>
+<button onclick="pedir({frase:'Prueba de sonido',prueba:true})">Probar sonido</button></div>
+<label><input type="checkbox" id="anticipar" checked> Hablar por frases</label>
+<small id="audioInfo" aria-live="polite"></small><audio id="reproductor" controls hidden style="width:100%"></audio></div>
+<div class="card"><h2>Órdenes</h2><div class="row">
+<button onclick="mandar('avanza')">Avanzar</button><button onclick="mandar('retrocede')">Atrás</button>
+<button onclick="mandar('gira a la izquierda')">Izquierda</button><button onclick="mandar('gira a la derecha')">Derecha</button>
+<button onclick="fetch('/rearmar',{method:'POST'})">Rearmar</button>
+<button onclick="mandar('sigueme')">Sígueme</button>
+<button onclick="fetch('/explorar/1', {method:'POST'})">Explorar</button>
+<button onclick="fetch('/explorar/0', {method:'POST'})">Dejar de explorar</button></div><small id="seguro"></small></div>
+<div class="card"><h2>Atención</h2>
+<p id="atencion"></p><small id="sensores"></small>
+<p><label><input type="checkbox" id="iniciativa" style="width:auto"> Saludar en el panel cuando llegue alguien</label></p>
+<strong id="saludo" aria-live="polite"></strong>
+<small id="audioExtra"></small></div></section><section class="grid" hidden><div class="card"><h2>Memoria de trabajo</h2><p id="recuerdo"></p><p id="ramInfo"></p><button id="vaciar">Vaciar caché de voz dinámica</button></div><div class="card"><h2>Modelos Ollama</h2><div id="modelos"></div><small id="residencia"></small></div>
+<div class="card"><h2>Margen para Pico 2 W</h2><p id="sondaLocal"></p><small id="margenDetalle"></small>
+<small style="display:block;margin-top:12px">Simulación local · Sin conexión física</small></div>
+<div class="card wide"><details><summary>Notas locales · hasta 20</summary>
+<div class="row"><input id="nota" maxlength="200" placeholder="¿Qué quieres recordar?">
+<button onclick="notas('guardar')">Guardar</button><button onclick="notas('leer')">Ver</button>
+<button onclick="notas('borrar')">Borrar todas</button></div>
+<ol id="listaNotas"></ol></details><small id="errorAlpha"></small></div>
+</section><section class="grid" hidden><div class="card wide"><h2>Telemetría</h2><div class="row"><button onclick="cargarSesiones()">Ver sesiones</button>
+<select id="sesiones"><option value="">Última sesión</option></select><button onclick="descargarMetricas()">Descargar CSV</button></div><small id="metricasEstado"></small></div>
+<div class="card wide"><h2>Sistema</h2><div class="stats" id="stats"></div></div>
+</section></main><script>
+const $ = id => document.getElementById(id);
+let pausada=false;
+function vista(n){
+ document.querySelectorAll('section').forEach((el,i)=>el.hidden=i!==n);
+ document.querySelectorAll('nav button').forEach((el,i)=>el.setAttribute('aria-selected',i===n));
+}
+$('pausaCam').onclick=()=>{pausada=!pausada;$('pausaCam').textContent=pausada?'Reanudar vídeo':'Pausar vídeo';if(pausada)sinImagen('Vídeo pausado');};
+function sinImagen(msg){
+ const url=$('v').src;
+ $('v').removeAttribute('src');
+ if(url.startsWith('blob:')) URL.revokeObjectURL(url);
+ $('sinCam').textContent=msg;$('estadoCam').textContent='Sin vídeo';
+}
+function escribir(t){
+ for(const parte of String(t).split(String.fromCharCode(10))){
+   const el=document.createElement('div');el.className='msg'+(parte.startsWith('Tú:')?' yo':'');el.textContent=parte;
+   $('chat').append(el);
+ }
+ while($('chat').childElementCount>100)$('chat').firstChild.remove();
+ $('chat').scrollTop=1e9;
+}
+const historia=['CPU','RAM','Temperatura','Visión · inf/s'].map((titulo,i)=>{
+ const el=document.createElement('div');el.className='meter';
+ el.innerHTML='<small>'+titulo+'</small><b>—</b><canvas width="250" height="70"></canvas>';
+ $('meters').append(el);
+ const ctx=el.lastChild.getContext('2d'), vals=[];
+ return valor=>{
+   el.children[1].textContent=valor==null?'—':Number(valor).toFixed(i===3?2:1)+[' %',' %',' °C',''][i];
+   vals.push(valor);if(vals.length>60)vals.shift();ctx.clearRect(0,0,250,70);
+   ctx.beginPath();ctx.strokeStyle=['#e77b26','#078877','#b75b76','#3575b8'][i];ctx.lineWidth=4;
+   vals.forEach((v,j)=>{if(v!=null)ctx.lineTo(250-(vals.length-j-1)*4.2,66-Math.min(1,v/(i===3?6:100))*60);});ctx.stroke();
+ };
+});
+function resumen(d){
+ [d.cpu,d.ram,d.temperatura,d.inferencias_sostenidas_hz].forEach((x,i)=>historia[i](x));
+ const r=d.rendimiento,a=d.ambiente,u=d.contexto.ultimo;
+ $('ramInfo').textContent=d.ram_libre+' GiB disponibles · Audio reutilizable '+(r.audio_bytes/1048576).toFixed(2)+' / '+Math.round(r.audio_tope/1048576)+' MiB · '+r.audio_aciertos+' aciertos';
+ $('recuerdo').textContent=d.contexto.memoria_turnos+' turnos en memoria · Última consulta: '+(u.turnos??0)+' incluidos de '+(u.turnos_base??0)+' candidatos'+(u.inmediato?' · Referencia inmediata':'');
+ $('audioExtra').textContent='Silero VAD · '+a.silero+(a.voz_prob==null?'':' · '+Math.round(100*a.voz_prob)+' %')+' / YAMNet · '+a.yamnet+' '+(a.evento||'');
+ $('seguro').textContent=d.seguridad+' · Edad de visión '+(d.vision_edad_ms==null?'sin datos':d.vision_edad_ms+' ms');
+ $('seguro').style.color=d.vision_edad_ms==null||d.vision_edad_ms>800?'#ac2832':'#31635c';
+}
+$('vaciar').onclick=async()=>{try{await alpha('vaciar_audio',{});$('ramInfo').textContent='Caché dinámica vaciada';}catch(e){$('ramInfo').textContent=e.message;}};
+async function cargarSesiones(){
+  try{
+    const r=await fetch('/metricas/sesiones');if(!r.ok)throw Error();
+    const datos=await r.json(); $('sesiones').replaceChildren(new Option('Última sesión',''));
+    for(const s of datos){const hora=s.inicio?new Date(s.inicio*1000).toLocaleString():'Fecha no disponible';$('sesiones').add(new Option(hora+' · v'+s.version+' · '+s.muestras+' muestras',s.id));}
+    $('metricasEstado').textContent=datos.length?'Elige una sesión.':'Todavía no hay métricas.';
+  }catch(e){$('metricasEstado').textContent='No se pudieron consultar las sesiones.';}
+}
+function descargarMetricas(){
+  const id=$('sesiones').value;
+  window.location.href='/metricas.csv'+(id?'?sesion='+encodeURIComponent(id):'');
+}
+let activoAhora = false;
+let pausaVideo = 100;
+const pausa = ms => new Promise(r => setTimeout(r, ms));
+async function camara(){
+  for (;;) {
+    if (pausada || !activoAhora || document.hidden) { if(!activoAhora)sinImagen("Cámara inactiva"); await pausa(500); continue; }
+    try {
+      const r = await fetch('/foto.jpg', {cache: 'no-store', signal: AbortSignal.timeout(4000)});
+      if (r.ok) {
+        if(pausada || !activoAhora)continue;
+        $('estadoCam').textContent='Recibiendo vídeo';
+        const vieja = $('v').src;
+        $('v').src = URL.createObjectURL(await r.blob());
+        if (vieja.startsWith('blob:')) URL.revokeObjectURL(vieja);
+      } else {sinImagen('Cámara sin señal');await pausa(500);}
+    } catch (e) { sinImagen("Sin señal");await pausa(1000); }
+    await pausa(pausaVideo);
+  }
+}
+camara();
+async function orden(o){
+  if(o!=='activar') silenciar();
+  await fetch('/control/' + o, {method:'POST'});
+  activoAhora = o === 'activar';
+}
+async function alpha(accion,d){
+  const r=await fetch('/alpha/'+accion,{method:'POST',headers:{'Content-Type':'application/json','X-BB8':'panel'},body:JSON.stringify(d)});
+  const data=await r.json();
+  if(!r.ok)throw Error(data.error||'Fallo de conexión');
+  return data;
+}
+async function notas(accion){
+  if(accion==='borrar'&&!confirm('¿Borrar todas las notas locales?'))return;
+  try{
+    const d=await alpha(accion,{texto:$('nota').value,confirmar:accion==='borrar'});
+    $('listaNotas').replaceChildren(...d.notas.map(textContent=>Object.assign(document.createElement('li'),{textContent})));
+    if(accion==='guardar')$('nota').value='';
+    $('errorAlpha').textContent='';
+  }catch(e){$('errorAlpha').textContent=e.message}
+}
+$('iniciativa').onchange=()=>alpha('iniciativa',{activo:$('iniciativa').checked}).catch(e=>$('errorAlpha').textContent=e.message);
+let flujoActual=null;
+let audioSerie=0, inicioPeticion=0, medido=false;
+const tiempoWeb=document.createElement('small');
+$('audioInfo').after(tiempoWeb);
+$('reproductor').addEventListener('playing',()=>{
+  if(!medido && inicioPeticion){
+    medido=true;
+    alpha('audio',{ms:Math.round(performance.now()-inicioPeticion)}).catch(()=>{});
+    tiempoWeb.textContent='Inicio en navegador: '+Math.round(performance.now()-inicioPeticion)+' ms';
+  }
+});
+const reproductor=$('reproductor');
+function silenciar(){
+  audioSerie++;
+  if(flujoActual) flujoActual.abort();
+  flujoActual=null;
+  reproductor.onended=null;
+  reproductor.pause();
+  reproductor.removeAttribute('src');
+  reproductor.load();
+  reproductor.hidden=true;
+  $('audioInfo').textContent='';
+}
+function reproducir(bloques,serie){
+  if(serie!==audioSerie || !bloques.length)return;
+  reproductor.hidden=false;
+  reproductor.src='data:audio/wav;base64,'+bloques.shift();
+  reproductor.onended=()=>reproducir(bloques,serie);
+  reproductor.play().catch(()=>{
+    if(serie===audioSerie) $('audioInfo').textContent='Pulsa el botón de reproducción para escuchar.';
+  });
+}
+$('destino').onchange=()=>{
+  silenciar();
+  $('audioInfo').textContent=$('destino').value==='beelink'?'':'Con anticipo, el navegador puede reproducir cada frase al recibirla.';
+};
+async function pedir(cuerpo){
+  silenciar();
+  const serie=audioSerie;
+  inicioPeticion=performance.now(); medido=false; tiempoWeb.textContent="";
+  try {
+    const control=new AbortController();
+    flujoActual=control;
+    const r = await fetch('/voz', {signal:control.signal,method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(Object.assign({flujo:typeof TextDecoderStream!=='undefined',destino:$('destino').value,modo: $('modo').value,anticipar:$('anticipar').checked}, cuerpo))});
+    if((r.headers.get('content-type')||'').includes('application/x-ndjson')){
+      const lector=r.body.pipeThrough(new TextDecoderStream()).getReader();
+      let resto='', sonando=false;
+      const cola=[];
+      function siguiente(){
+        if(serie!==audioSerie || !cola.length){sonando=false;return;}
+        sonando=true;
+        reproductor.hidden=false;
+        reproductor.src='data:audio/wav;base64,'+cola.shift();
+        reproductor.onended=siguiente;
+        reproductor.play().catch(()=>{if(serie===audioSerie) $('audioInfo').textContent='Pulsa reproducir para escuchar.';});
+      }
+      while(serie===audioSerie){
+        const {value,done}=await lector.read();
+        if(serie!==audioSerie)return;
+        if(done)throw Error('Flujo incompleto');
+        resto+=value;
+        const lineas=resto.split('\n');
+        resto=lineas.pop();
+        for(const linea of lineas){
+          if(!linea.trim())continue;
+          const evento=JSON.parse(linea);
+          if(evento.wav){cola.push(evento.wav);if(!sonando)siguiente();}
+          if(evento.fin){
+            flujoActual=null;
+            if(evento.error)silenciar();
+            escribir(evento.texto);
+            $('audioInfo').textContent=evento.aviso_audio||'';
+            return;
+          }
+        }
+      }
+      return;
+    }
+    const datos=await r.json();
+    if(serie!==audioSerie)return;
+    flujoActual=null;
+    escribir(datos.texto);
+    if(serie===audioSerie){
+      $('audioInfo').textContent=datos.aviso_audio||'';
+      if(datos.audio) reproducir(datos.audio,serie);
+    }
+  } catch (e) { if(serie===audioSerie){silenciar();escribir('Sin conexión');} }
+}
+function hablar(micro){ const f = $('frase').value; if (!micro && !f) return; $('frase').value = ''; pedir({micro, frase: f}); }
+function mandar(f){ pedir({micro: false, frase: f}); }
+$('frase').addEventListener('keydown', e => { if (e.key === 'Enter') hablar(false); });
+const codigo = `setInterval(() => fetch('${location.origin}/latido', {method:'POST'}).catch(() => {}), 2000)`;
+new Worker(URL.createObjectURL(new Blob([codigo])));
+function stat(n, v, pct){
+  return `<div class="stat"><small>${n}</small><b>${v}</b>${pct == null ? '' : `<div class="bar"><i style="width:${pct}%"></i></div>`}</div>`;
+}
+let planPrevio = '';
+setInterval(async () => {
+  const t0 = performance.now();
+  try {
+    const d = await (await fetch('/estado')).json();
+    $('estado').textContent = d.activo ? 'Activo' : 'En reposo';
+    $('estado').className = 'pill ' + (d.activo ? 'on' : '');
+    activoAhora = d.activo;resumen(d);
+    const c=d.cerebro;
+    $('iniciativa').checked=c.iniciativa;
+    $('saludo').textContent=c.saludo;
+    $('atencion').textContent=[c.atencion,c.ahorro?'ahorro':'normal','personas '+(c.personas??'—'),'llegadas '+c.llegadas,c.fondo?'estudio permitido':'estudio en pausa',d.rendimiento.foco?'CPU prioriza texto':'CPU normal','caché voz '+d.rendimiento.cache_voz,'WAV numéricos '+d.rendimiento.wav_numeros+' · aciertos '+d.rendimiento.wav_aciertos,'Qwen '+d.rendimiento.precarga].join(' · ');
+    $('sensores').textContent=[c.rastreo,'profundidad '+c.profundidad+(c.indice_central==null?'':' ('+c.indice_central+')'),c.sonido,c.rms_dbfs==null?'':c.rms_dbfs+' dBFS'].join(' · ');
+    if (d.emergencia || !d.activo) { if(!reproductor.hidden) silenciar(); }
+    if (d.emergencia) { $('estado').textContent = 'PARADA DE EMERGENCIA'; $('estado').className = 'pill off'; }
+    $('stats').innerHTML = stat('CPU', d.cpu + ' %', d.cpu) + stat('RAM', d.ram + ' %', d.ram) +
+      stat('Temperatura', d.temperatura == null ? '-' : Math.round(d.temperatura) + ' °C') +
+      stat('Disco libre', d.disco_libre_gb + ' GB') + stat('Cámara', d.activo ? d.fps + ' fps' : '-') +
+      stat('Latencia', Math.round(performance.now() - t0) + ' ms') +
+      stat('Arduino', d.arduino ? 'Conectado' : 'No') + stat('Memoria', d.guardados + ' objetos') + stat('Último modelo', String(d.modelo).replace(/[^a-zA-Z0-9_.:-]/g,'')) + stat('Visión', d.vision_ms + ' ms') + stat('Inferencias/s', d.inferencias_sostenidas_hz) + stat('Selector', d.selector_us + ' µs') + stat('IA', d.ia.situacion) + stat('Cola IA', d.ia.cola) + stat('Control', d.simulacion ? 'SIMULACIÓN' : 'BANCO');
+    const voz=d.voz_turno;
+    $('anticipar').disabled=$('modo').value!=='humana'||!d.simulacion||!d.voz_permitida;
+    $('vozEstado').textContent=voz.id ? ({pensando:'Pensando…',sintetizando:'Preparando la voz…',reproduciendo:'Hablando…',esperando:'Preparando la siguiente frase…',error_audio:'Error de sonido. Comprueba Piper y aplay.',cancelado:'Interrumpido.',ok:'',sin_texto:'Sin respuesta.'}[voz.estado]||'') : '';
+    if(voz.id) $('stats').insertAdjacentHTML('beforeend',stat('Voz',voz.estado)+stat('Síntesis',voz.motor||'—')+stat('Primer WAV',voz.wav_ms==null?'—':voz.wav_ms+' ms')+stat('Inicio de aplay',voz.aplay_ms==null?'—':voz.aplay_ms+' ms'));
+    pausaVideo = Math.ceil(1000/d.adaptativo.jpeg_hz_objetivo);
+    $('stats').insertAdjacentHTML('beforeend',stat('Pico CPU 1 s',d.cpu_pico_1s == null ? '-' : d.cpu_pico_1s+' %') + stat('CPU media',d.adaptativo.cpu_media == null ? '-' : d.adaptativo.cpu_media+' %') + stat('Vídeo objetivo',d.adaptativo.jpeg_hz_objetivo+' fps') + stat('Omitidas',d.adaptativo.fotogramas_omitidos) + stat('JPEG reutilizados',d.jpeg.reusos) + stat('Visión edad',d.vision_edad_ms == null ? '-' : d.vision_edad_ms+' ms') + stat('Hilos Ollama',d.ia.hilos_activos ?? '-') + stat('Contexto (caracteres)',d.contexto.ultimo.caracteres ?? '-') + stat('Ahorro de historial (car.)',d.contexto.ultimo.ahorro_caracteres??0) + stat('YOLO',d.rendimiento.tamano+' px') + stat('Respuestas directas',d.contexto.totales.directas ?? 0) + stat('CPU robot', d.procesos.cpu_robot == null ? '-' : d.procesos.cpu_robot+' %') + stat('CPU Ollama', d.procesos.cpu_ollama == null ? '-' : d.procesos.cpu_ollama+' %'));
+    $('stats').append(Object.assign(document.createElement('small'),{textContent:'Visión: '+d.adaptativo.perfil+' | Cambio: '+(d.adaptativo.cambio ?? '-')}));
+    $('modelos').replaceChildren(...d.ia.modelos.map(m=>{
+       const e=document.createElement('div');e.className='obj';
+       e.textContent=m.modelo+' · '+m.estado+((d.precarga_modelos||{})[m.modelo]?' · '+d.precarga_modelos[m.modelo]:'')+(m.bytes==null?'':' · '+(m.bytes/1e9).toFixed(2)+' GB');return e;
+    }));
+    const sonda=d.margen_local;
+    if(sonda){
+      $('sondaLocal').textContent=sonda.p95_ms==null?'Iniciando sonda':'Retraso p95 '+sonda.p95_ms+' ms · Máx. '+sonda.max_ms+' ms';
+      $('margenDetalle').textContent=(sonda.motivo?'Fondo en pausa · '+sonda.motivo:'Margen disponible')+
+        ' · '+sonda.omitidos+' ciclos omitidos · '+(d.ia.termica_reducida?'Hilos reducidos':'Hilos normales');
+    }
+    $('residencia').textContent=d.ia.error_residencia?'Residencia no disponible':(d.arranque ? (d.arranque.listo?'3/3 preparados en '+d.arranque.listo_s+' s':d.arranque.motivo)+' · 1.5B '+d.arranque.prefijo+' · 3B '+(d.arranque.prefijo3||'—') : (d.estado_reserva||'Consultando'))+' · Hilos '+(d.hilos_estables?'estables con protección':'adaptativos');
+    $('stats').append(Object.assign(document.createElement('small'),{textContent:d.seguridad + (d.ia.inferencias.length ? ' | Última IA: ' + JSON.stringify(d.ia.inferencias.at(-1)) : '')}));
+    $('objs').replaceChildren(...d.objetos.map(o => {
+      const e = document.createElement('div'); e.className = 'obj';
+      e.textContent = `${o.nombre}${o.pista==null?"":" #"+o.pista} (${o.seguridad}): ${o.color}, ${o.forma}${o.distancia_cm ? ', a unos ' + o.distancia_cm + ' cm' : ''}`; return e; }));
+    if (!d.objetos.length) $('objs').textContent = 'Nada por ahora';
+    if (d.plan && d.plan !== planPrevio) { planPrevio = d.plan; escribir(d.plan); }
+  } catch (e) { activoAhora=false; $('estado').textContent = 'Sin conexión'; $('estado').className = 'pill off'; }
+}, 1000);
+</script>
+</html>
