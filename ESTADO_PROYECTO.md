@@ -1,0 +1,24 @@
+# Continuidad del proyecto (enero 2027)
+Hardware de prueba: Beelink SER3 Ryzen 3 3200U, 2 núcleos/4 hilos, 16 GB DDR4, Linux. Futuro Jetson ARM64. Pico 2 W prevista para cuerpo; firmware/watchdog físico sin validar. Mantener BB8_MOTORES=sim, panel local con SSH.
+Ramas: v0.2 gestor; v0.3 visión adaptativa; v0.4 telemetría; v0.5 latencia/servicio; v0.6 contexto selectivo.
+Referencia v0.3: 413 muestras, CPU 50.08%, p95 89%, visión máxima 943 ms. v0.4: 1111 muestras (1048 activas), CPU 45.64%, visión fresca 99.8%, texto 6.69 tokens/s a 1 hilo; 9 éxitos, 3 no exitosos. v0.5: 238 muestras (236 activas), CPU 53.12%, RAM 28.14%, visión fresca 100% en muestras activas, 5 éxitos de Qwen 1.5B a 2 hilos: 9.192 tokens/s, media total 10.107 s, prefill 8.446 s, generación 1.181 s, carga 0.471 s. Un trabajo en curso al exportar. Las cargas no son equivalentes, no se ha demostrado mejora general ≥20%.
+Siguiente objetivo v0.6: reducir prefill manteniendo fidelidad contextual; A/B sobre las mismas preguntas (saludo, explicación independiente, recordar un dato y seguimiento, visión). Medir contexto, tokens, primer texto, carga, CPU, temperatura y frescura visual. v0.7: comparar motores con pesos idénticos y configuración controlada.
+No se afirma prueba física, no se recomienda usar en público. GitHub: conservar ramas, no subir fotos, modelos, voz, memoria, CSV ni credenciales. Para reanudar en otra conversación, compartir este documento, ZIP de última versión y último CSV.
+
+V0.7 incorpora comparación aislada Ollama vs llama.cpp CPU; la app sigue usando Ollama. Preparar con bash preparar_motor.sh y comparar con el Python del venv tras detener pato. No se ha comprobado rendimiento real de ninguno de estos cambios.
+
+V0.8: paquete completo y revisión de integridad previa a ejecución, ocho módulos de pruebas y mínimo 88 casos, cancelación de movimiento en tick y parada al invalidarse visión. Mantiene motores y funcionalidades de v0.7; los modelos adicionales se posponen hasta tener una base operativa y mediciones.
+
+V0.9. Adaptación local de conversación y contexto, sin cambios de control de movimiento. La v0.8 registró cinco consultas 1.5B y dos 3B de dificultad distinta. No se puede atribuir toda la diferencia al modelo. Pendiente medir con evaluar_dialogo.py --real en ambos órdenes y CSV bajo carga real. Mantener simulación.
+
+V0.10. Comparación previa aislada de 16 casos por perfil: 6,76 s v08 y 3,55 s adaptativo, una salida truncada en adaptativo. Nuevo perfil natural y voz por frases, 119 pruebas locales. Pendiente A/B de audio real, CPU, temperatura, calidad y frescura visual.
+
+v0.11. Telemetría previa v0.10, sesión 0a2fabb4: siete voces humanas progresivas, un turno de pitidos, ocho muestras visuales >800 ms y un TiempoSinDatos de Qwen VL de fondo. Se añaden audio web por petición escrita, prueba de sonido, registro del destino, menor prioridad de Piper y control de carga. Falta validar en Windows y Beelink.
+
+Optimización sobre la misma v0.11. Se reutiliza Piper con respaldo CLI, precarga de respuestas fijas en RAM, medición de texto y WAV y contador de inicio en navegador. Objetivo de 500 ms pendiente de medición física. No se acelera el modelo Qwen por este cambio.
+
+v1.0-alpha: referencia v0.11op. La guía actual es README.md. Solo simulación. Decisión por presencia, control de carga, notas SQLite, audio, web y extensiones opcionales. 156 pruebas, validación física y mejoras de latencia pendientes.
+
+v1.1-alphaOP: base OP1. Ensayo aislado Ollama 16.14 tok/s, llama.cpp 16.06 tok/s, misma salida, ambos 2 hilos. Se conserva Ollama. Reparto visual en escena estable, aplaza memoria mientras infiere texto, instrumentación acumulativa, preparación condicional de Qwen y voz. 171 pruebas. Ver README.md para la versión vigente. Sin validación física.
+
+v1.2-alphaOP parte de v1.1-alphaOP. Filtro de formato, precarga con presencia, marcado de ahorro de caracteres, medidas de voz y ZIP integrado. Ver README.md. 185 pruebas locales. Sin datos físicos de esta versión.
